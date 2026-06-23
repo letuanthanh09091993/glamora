@@ -222,12 +222,25 @@ const userSelectProfile = `
   email_verified_at,
   last_login_at,
   profiles (*)
-`;
+` as const;
 
 const userSelect = `
-  ${userSelectProfile.trim()},
+  id,
+  username,
+  auth_login_email,
+  phone_number,
+  role,
+  is_public_profile,
+  contact_email,
+  created_at,
+  account_status,
+  artist_verification_status,
+  artist_verification_note,
+  email_verified_at,
+  last_login_at,
+  profiles (*),
   artist_portfolios (*)
-`;
+` as const;
 
 export type FetchUserAccountOptions = {
   /** Default false — portfolio pages load rows via `fetchArtistPortfolioItemsForUser`. */
@@ -250,7 +263,7 @@ const publicDirectoryUserSelect = `
   email_verified_at,
   last_login_at,
   profiles (*)
-`;
+` as const;
 
 const principalSelect =
   "id, username, role, account_status, phone_number, is_public_profile, auth_login_email, contact_email, created_at";
@@ -322,7 +335,7 @@ export async function fetchUserAccountById(
 
   const { data, error } = await supabase
     .from("users")
-    .select(includePortfolio ? userSelect : userSelectProfile)
+    .select(userSelectProfile)
     .eq("id", userId)
     .maybeSingle();
 

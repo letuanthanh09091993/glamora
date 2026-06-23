@@ -19,6 +19,7 @@ function itemsForRole(role: UserRole, t: (key: string) => string): NavItem[] {
   if (role === "makeup_artist") {
     base.push(
       { href: AppRoutes.dashboardMakeupArtistBookings, label: t("booking.navLink") },
+      { href: AppRoutes.dashboardMakeupArtistAvailability, label: t("availability.navLink") },
       { href: AppRoutes.dashboardMakeupArtistModelBookings, label: t("booking.withModel") },
     );
   }

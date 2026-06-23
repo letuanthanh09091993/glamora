@@ -37,3 +37,11 @@ export type AvailabilitySlotsResponse = {
   success: true;
   slots: AvailabilitySlot[];
 };
+
+/** One weekday row for artist schedule editor / API payload (0 = Sunday .. 6 = Saturday). */
+export type WeeklyScheduleInput = {
+  weekday: number;
+  startTime: string;
+  endTime: string;
+  isActive: boolean;
+};

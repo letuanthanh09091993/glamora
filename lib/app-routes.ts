@@ -28,6 +28,7 @@ export const AppRoutes = {
   dashboardMakeupArtistPostFresh: "/dashboard/makeup-artist/post?fresh=1",
   /** Customer-style gallery + album/style/package filters */
   dashboardMakeupArtistPortfolio: "/dashboard/makeup-artist/portfolio",
+  dashboardMakeupArtistAvailability: "/dashboard/makeup-artist/availability",
   dashboardModel: "/dashboard/model",
   dashboardModelBookings: "/dashboard/model/bookings",
   dashboardArtistLookingModel: "/dashboard/artist-looking-model",
