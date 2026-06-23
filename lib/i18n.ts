@@ -516,6 +516,9 @@ const translations = {
         saveFailed: "Lưu portfolio thất bại. Vui lòng thử lại.",
         classificationIntro:
           "Phân loại album, phong cách, gói dịch vụ (tuỳ chọn) — đồng bộ với trang portfolio.",
+        uploadPreviewTitle: "Xem trước tải lên (phiên này)",
+        uploadPreviewHint: "{count} tệp vừa tải — chưa lưu vào gallery",
+        savedGalleryCount: "Gallery đã lưu: {count} mục",
       },
       portfolioPreviewPage: {
         title: "Portfolio & nội dung hiển thị",
@@ -1498,6 +1501,9 @@ const translations = {
         saveFailed: "Could not save portfolio. Please try again.",
         classificationIntro:
           "Optional: album, style, package — synced with your portfolio filters.",
+        uploadPreviewTitle: "Upload preview (this session)",
+        uploadPreviewHint: "{count} file(s) just uploaded — not saved to gallery yet",
+        savedGalleryCount: "Saved gallery: {count} item(s)",
       },
       portfolioPreviewPage: {
         title: "Portfolio & published media",

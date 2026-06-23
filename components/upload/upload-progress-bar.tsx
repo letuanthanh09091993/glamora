@@ -40,4 +40,3 @@ export function UploadProgressBar({ value, label, className = "" }: UploadProgre
     </div>
   );
 }
-

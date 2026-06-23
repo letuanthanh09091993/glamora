@@ -15,7 +15,13 @@ import { UploadZone } from "@/components/upload/upload-zone";
 import { glamora } from "@/lib/ui/design-tokens";
 import type { PortfolioItem } from "@/lib/auth-types";
 import { AppRoutes } from "@/lib/app-routes";
-import { mergePortfolioItemsUnique, uniqueNonEmptyStrings } from "@/lib/portfolio-media";
+import {
+  dedupePortfolioItems,
+  portfolioItemDedupeKey,
+  uniqueNonEmptyStrings,
+} from "@/lib/portfolio-media";
+import { logPortfolioState } from "@/lib/portfolio/portfolio-state-debug";
+import { loadArtistPortfolioItemsForUser } from "@/lib/portfolio/fetch-artist-portfolio";
 import { useArtistPortfolioItems } from "@/lib/portfolio/use-artist-portfolio-items";
 import { MAX_PORTFOLIO_VIDEO_BYTES, portfolioItemsToUrlLists } from "@/lib/portfolio/portfolio-media-upload";
 import {
@@ -61,12 +67,18 @@ function MakeupArtistPostPageInner() {
   const searchParams = useSearchParams();
   const freshEntry = searchParams.get("fresh") === "1";
   const fileRef = useRef<HTMLInputElement>(null);
-  const draftDirtyRef = useRef(false);
   const userId = user?.id ?? authUser?.id;
-  const { items, setItems, reloadFromDb, markAccountLoadedWithoutFetch } = useArtistPortfolioItems({
+  const {
+    items: portfolioItems,
+    setItems: setPortfolioItems,
+    reloadFromDb,
+    markAccountLoadedWithoutFetch,
+  } = useArtistPortfolioItems({
     userId,
     enabled: Boolean(userId) && !freshEntry,
   });
+  /** Current session uploads only — never mixed into saved gallery until save. */
+  const [draftUploads, setDraftUploads] = useState<PortfolioItem[]>([]);
   const [pickedFiles, setPickedFiles] = useState<File[]>([]);
   const [notice, setNotice] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const [loading, setLoading] = useState(false);
@@ -77,20 +89,38 @@ function MakeupArtistPostPageInner() {
     message: string;
   } | null>(null);
 
+  useEffect(() => {
+    logPortfolioState(draftUploads, portfolioItems);
+  }, [draftUploads, portfolioItems]);
+
   /** `?fresh=1`: empty form — do not auto-load DB rows into draft. */
   useEffect(() => {
     if (!user || !freshEntry) return;
-    draftDirtyRef.current = false;
-    setItems([]);
+    setPortfolioItems([]);
+    setDraftUploads([]);
     markAccountLoadedWithoutFetch();
     setPickedFiles([]);
     setNotice(null);
     if (fileRef.current) fileRef.current.value = "";
     router.replace(AppRoutes.dashboardMakeupArtistPost, { scroll: false });
-  }, [user, freshEntry, router, setItems, markAccountLoadedWithoutFetch]);
+  }, [user, freshEntry, router, setPortfolioItems, markAccountLoadedWithoutFetch]);
 
-  const imageItems = useMemo(() => items.filter((i) => i.kind === "image"), [items]);
-  const videoItems = useMemo(() => items.filter((i) => i.kind === "video"), [items]);
+  const draftImageItems = useMemo(
+    () => draftUploads.filter((i) => i.kind === "image"),
+    [draftUploads],
+  );
+  const draftVideoItems = useMemo(
+    () => draftUploads.filter((i) => i.kind === "video"),
+    [draftUploads],
+  );
+  const savedImageItems = useMemo(
+    () => portfolioItems.filter((i) => i.kind === "image"),
+    [portfolioItems],
+  );
+  const savedVideoItems = useMemo(
+    () => portfolioItems.filter((i) => i.kind === "video"),
+    [portfolioItems],
+  );
 
   const packagesNorm = useMemo(
     () => (user ? normalizeServicePackages(user.servicePackages ?? []) : []),
@@ -99,36 +129,58 @@ function MakeupArtistPostPageInner() {
 
   const packageNameOptions = useMemo(() => {
     const fromProfile = packagesNorm.map((p) => p.name.trim()).filter(Boolean);
-    const fromItems = uniqueNonEmptyStrings(items.map((i) => i.packageName));
+    const fromItems = uniqueNonEmptyStrings(
+      [...portfolioItems, ...draftUploads].map((i) => i.packageName),
+    );
     return uniqueNonEmptyStrings([...fromProfile, ...fromItems]);
-  }, [packagesNorm, items]);
+  }, [packagesNorm, portfolioItems, draftUploads]);
 
   const styleOptions = useMemo(() => {
     const specs = user?.specialties ?? [];
-    const fromItems = uniqueNonEmptyStrings(items.map((i) => i.styleTag));
+    const fromItems = uniqueNonEmptyStrings(
+      [...portfolioItems, ...draftUploads].map((i) => i.styleTag),
+    );
     return uniqueNonEmptyStrings([...specs, ...fromItems]);
-  }, [user?.specialties, items]);
+  }, [user?.specialties, portfolioItems, draftUploads]);
 
-  const albumOptions = useMemo(() => uniqueNonEmptyStrings(items.map((i) => i.album)), [items]);
+  const albumOptions = useMemo(
+    () => uniqueNonEmptyStrings([...portfolioItems, ...draftUploads].map((i) => i.album)),
+    [portfolioItems, draftUploads],
+  );
 
-  function patchItem(id: string, patch: Partial<Pick<PortfolioItem, "album" | "styleTag" | "packageName">>) {
-    draftDirtyRef.current = true;
-    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  function patchDraftItem(
+    id: string,
+    patch: Partial<Pick<PortfolioItem, "album" | "styleTag" | "packageName">>,
+  ) {
+    setDraftUploads((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   }
 
-  function removeItem(id: string) {
-    draftDirtyRef.current = true;
-    setItems((prev) => prev.filter((it) => it.id !== id));
+  function patchSavedItem(
+    id: string,
+    patch: Partial<Pick<PortfolioItem, "album" | "styleTag" | "packageName">>,
+  ) {
+    setPortfolioItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
   }
 
-  function renderClassificationMeta(item: PortfolioItem) {
+  function removeDraftItem(id: string) {
+    setDraftUploads((prev) => prev.filter((it) => it.id !== id));
+  }
+
+  function removeSavedItem(id: string) {
+    setPortfolioItems((prev) => prev.filter((it) => it.id !== id));
+  }
+
+  function renderClassificationMeta(
+    item: PortfolioItem,
+    onPatch: (id: string, patch: Partial<Pick<PortfolioItem, "album" | "styleTag" | "packageName">>) => void,
+  ) {
     return (
       <div className="grid min-w-0 gap-3 md:grid-cols-3">
         <label className="block text-xs font-semibold text-gray-600">
           {t("dashboard.portfolioPreviewPage.colAlbum")}
           <input
             value={item.album ?? ""}
-            onChange={(e) => patchItem(item.id, { album: e.target.value })}
+            onChange={(e) => onPatch(item.id, { album: e.target.value })}
             list="post-page-album-suggestions"
             className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-black outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100"
             placeholder="—"
@@ -138,7 +190,7 @@ function MakeupArtistPostPageInner() {
           {t("dashboard.portfolioPreviewPage.colStyle")}
           <input
             value={item.styleTag ?? ""}
-            onChange={(e) => patchItem(item.id, { styleTag: e.target.value })}
+            onChange={(e) => onPatch(item.id, { styleTag: e.target.value })}
             list="post-page-style-suggestions"
             className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-black outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100"
             placeholder="—"
@@ -148,7 +200,7 @@ function MakeupArtistPostPageInner() {
           {t("dashboard.portfolioPreviewPage.colPackage")}
           <select
             value={item.packageName ?? ""}
-            onChange={(e) => patchItem(item.id, { packageName: e.target.value || undefined })}
+            onChange={(e) => onPatch(item.id, { packageName: e.target.value || undefined })}
             className="mt-1 w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-sm text-black outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100"
           >
             <option value="">—</option>
@@ -220,21 +272,18 @@ function MakeupArtistPostPageInner() {
       }
 
       if (newEntries.length > 0) {
-        draftDirtyRef.current = true;
-        setItems((prev) => {
-          const merged = mergePortfolioItemsUnique(newEntries, prev);
-          if (merged.length > MAX_PORTFOLIO_ITEMS) {
-            setNotice({
-              type: "error",
-              message: t("dashboard.artistPostPage.maxImages").replace("{max}", String(MAX_PORTFOLIO_ITEMS)),
-            });
-            return prev;
-          }
-          return merged;
-        });
-
-        await reloadFromDb();
-        await refreshUser();
+        const total = dedupePortfolioItems([...portfolioItems, ...newEntries]).length;
+        if (total > MAX_PORTFOLIO_ITEMS) {
+          setNotice({
+            type: "error",
+            message: t("dashboard.artistPostPage.maxImages").replace("{max}", String(MAX_PORTFOLIO_ITEMS)),
+          });
+        } else {
+          setDraftUploads([]);
+          const rows = await reloadFromDb();
+          setPortfolioItems(rows);
+          logPortfolioState([], rows);
+        }
       }
       setPickedFiles([]);
       if (fileRef.current) fileRef.current.value = "";
@@ -269,9 +318,17 @@ function MakeupArtistPostPageInner() {
     setToast(null);
 
     try {
-      const prepared = await preparePortfolioItemsForSaveViaApi(items, (index, total) => {
-        setUploadProgress(Math.round(((index + 0.5) / Math.max(total, 1)) * 100));
-      });
+      const dbRows = await loadArtistPortfolioItemsForUser(userId);
+      const localKeys = new Set(portfolioItems.map((i) => portfolioItemDedupeKey(i)));
+      const missingFromLocal = dbRows.filter((r) => !localKeys.has(portfolioItemDedupeKey(r)));
+      const saveSource = dedupePortfolioItems([...portfolioItems, ...missingFromLocal]);
+      console.log("[PORTFOLIO SAVE] before save count", saveSource.length);
+
+      const prepared = dedupePortfolioItems(
+        await preparePortfolioItemsForSaveViaApi(saveSource, (index, total) => {
+          setUploadProgress(Math.round(((index + 0.5) / Math.max(total, 1)) * 100));
+        }),
+      );
       const { images, videos } = portfolioItemsToUrlLists(prepared);
 
       const result = await updateProfile({
@@ -281,9 +338,11 @@ function MakeupArtistPostPageInner() {
       });
 
       if (result.ok) {
-        draftDirtyRef.current = false;
         await refreshUser();
-        await reloadFromDb();
+        setDraftUploads([]);
+        const rows = await reloadFromDb();
+        console.log("[PORTFOLIO SAVE] after refetch count", rows.length);
+        logPortfolioState([], rows);
         setToast({ type: "success", message: t("dashboard.artistPostPage.saveSuccess") });
         setNotice(null);
         setPickedFiles([]);
@@ -364,38 +423,80 @@ function MakeupArtistPostPageInner() {
             <p className="mt-3 text-xs text-gray-600">{pickedLabel}</p>
           </UploadZone>
 
+          {draftUploads.length > 0 ? (
+            <div className="mt-8">
+              <h3 className="text-sm font-semibold text-black">{t("dashboard.artistPostPage.uploadPreviewTitle")}</h3>
+              <p className="mt-1 text-xs text-gray-500" aria-live="polite">
+                {t("dashboard.artistPostPage.uploadPreviewHint").replace("{count}", String(draftUploads.length))}
+              </p>
+              <div className="mt-6 space-y-10">
+                {draftImageItems.length > 0 ? (
+                  <ul className="space-y-8">
+                    {draftImageItems.map((item) => (
+                      <PortfolioMediaPreviewCard
+                        key={item.id}
+                        preview={<BeautyStillPreview src={item.url} />}
+                        onRemove={() => removeDraftItem(item.id)}
+                        removeLabel={t("dashboard.artistPostPage.remove")}
+                        meta={renderClassificationMeta(item, patchDraftItem)}
+                      />
+                    ))}
+                  </ul>
+                ) : null}
+                {draftVideoItems.length > 0 ? (
+                  <ul className="space-y-8">
+                    {draftVideoItems.map((item) => (
+                      <PortfolioMediaPreviewCard
+                        key={item.id}
+                        className="sm:items-start"
+                        preview={
+                          <div className="w-full min-w-0 sm:max-w-md">
+                            <PortfolioVideoPreview url={item.url} />
+                          </div>
+                        }
+                        onRemove={() => removeDraftItem(item.id)}
+                        removeLabel={t("dashboard.artistPostPage.remove")}
+                        meta={renderClassificationMeta(item, patchDraftItem)}
+                      />
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
           <form className="mt-10 space-y-8" onSubmit={handleSave}>
             <div>
               <p className="text-xs text-gray-400" aria-live="polite">
-                Portfolio items: {items.length}
+                {t("dashboard.artistPostPage.savedGalleryCount").replace("{count}", String(portfolioItems.length))}
               </p>
               <h3 className="text-sm font-semibold text-black">{t("dashboard.artistPostPage.currentMedia")}</h3>
               <p className="mt-2 text-sm leading-relaxed text-gray-700">{t("dashboard.artistPostPage.classificationIntro")}</p>
 
-              {items.length === 0 ? (
+              {portfolioItems.length === 0 ? (
                 <p className="mt-4 text-sm text-gray-500">{t("dashboard.artistPostPage.noMedia")}</p>
               ) : (
                 <div className="mt-6 space-y-10">
-                  {imageItems.length > 0 ? (
+                  {savedImageItems.length > 0 ? (
                     <div>
                       <ul className="space-y-8">
-                        {imageItems.map((item) => (
+                        {savedImageItems.map((item) => (
                           <PortfolioMediaPreviewCard
                             key={item.id}
                             preview={<BeautyStillPreview src={item.url} />}
-                            onRemove={() => removeItem(item.id)}
+                            onRemove={() => removeSavedItem(item.id)}
                             removeLabel={t("dashboard.artistPostPage.remove")}
-                            meta={renderClassificationMeta(item)}
+                            meta={renderClassificationMeta(item, patchSavedItem)}
                           />
                         ))}
                       </ul>
                     </div>
                   ) : null}
 
-                  {videoItems.length > 0 ? (
+                  {savedVideoItems.length > 0 ? (
                     <div>
                       <ul className="space-y-8">
-                        {videoItems.map((item) => (
+                        {savedVideoItems.map((item) => (
                           <PortfolioMediaPreviewCard
                             key={item.id}
                             className="sm:items-start"
@@ -404,9 +505,9 @@ function MakeupArtistPostPageInner() {
                                 <PortfolioVideoPreview url={item.url} />
                               </div>
                             }
-                            onRemove={() => removeItem(item.id)}
+                            onRemove={() => removeSavedItem(item.id)}
                             removeLabel={t("dashboard.artistPostPage.remove")}
-                            meta={renderClassificationMeta(item)}
+                            meta={renderClassificationMeta(item, patchSavedItem)}
                           />
                         ))}
                       </ul>
@@ -434,7 +535,7 @@ function MakeupArtistPostPageInner() {
                 type="submit"
                 loading={loading}
                 loadingLabel={t("dashboard.artistPostPage.savePublishing")}
-                disabled={loading || uploading}
+                disabled={loading || uploading || (portfolioItems.length === 0 && draftUploads.length === 0)}
               >
                 {t("dashboard.artistPostPage.savePortfolio")}
               </AppButton>

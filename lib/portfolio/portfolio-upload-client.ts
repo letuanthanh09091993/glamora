@@ -1,7 +1,7 @@
 "use client";
 
 import type { PortfolioItem } from "@/lib/auth-types";
-import { makeStableItemId } from "@/lib/portfolio-media";
+import { dedupePortfolioItems, makeStableItemId } from "@/lib/portfolio-media";
 import { processPortfolioImageFile } from "@/lib/portfolio/process-portfolio-image";
 
 type UploadApiResponse =
@@ -111,7 +111,7 @@ export async function preparePortfolioItemsForSaveViaApi(
     });
   }
 
-  return out;
+  return dedupePortfolioItems(out);
 }
 
 export function mapPortfolioApiError(err: unknown): string {

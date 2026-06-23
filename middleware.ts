@@ -5,8 +5,14 @@ export async function middleware(request: NextRequest) {
   return updateSession(request);
 }
 
+/** Refresh session only on routes that need auth — skip `/` and public discovery for faster dev loads. */
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/dashboard/:path*",
+    "/account",
+    "/auth/:path*",
+    "/api/:path*",
+    "/book/:path*",
+    "/book-model/:path*",
   ],
 };

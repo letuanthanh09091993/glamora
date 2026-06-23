@@ -16,6 +16,7 @@ import type {
   UserAccount,
   UserRole,
 } from "@/lib/auth-types";
+import { dedupePortfolioItems, portfolioItemDedupeKey } from "@/lib/portfolio-media";
 
 type ProfileRow = {
   user_id: string;
@@ -123,7 +124,7 @@ export async function fetchArtistPortfolioItemsForUser(
   }
 
   const rows = (data ?? []) as PortfolioDbRow[];
-  const items = portfolioRowsToItems(rows);
+  const items = dedupePortfolioItems(portfolioRowsToItems(rows));
   console.log(
     "[PORTFOLIO DEBUG] fetched rows",
     items.length,
@@ -152,14 +153,8 @@ function portfolioRowsToItems(rows: PortfolioDbRow[]): PortfolioItem[] {
 
 export function mapUserDbRowToAccount(row: UserDbRow): UserAccount {
   const p = Array.isArray(row.profiles) ? row.profiles[0] ?? null : row.profiles;
-  const embeddedRows = normalizeArtistPortfolioRows(row.artist_portfolios);
-  const fromTable = embeddedRows.length > 0 ? portfolioRowsToItems(embeddedRows) : undefined;
-  const fromJson = asPortfolioItems(p?.portfolio_items);
-  const portfolioItems = fromTable?.length ? fromTable : fromJson;
-  if (portfolioItems?.length) {
-    console.log("[PORTFOLIO DEBUG] fetched count", portfolioItems.length);
-    console.log("[PORTFOLIO DEBUG] fetched ids", portfolioItems.map((i) => i.id));
-  }
+  /** Portfolio rows are loaded via `fetchArtistPortfolioItemsForUser` — not from JSON/embed here. */
+  const portfolioItems = undefined;
 
   const castingRaw = p?.casting_requests;
   const castingRequests = Array.isArray(castingRaw)
@@ -212,7 +207,7 @@ export function mapUserDbRowToAccount(row: UserDbRow): UserAccount {
   };
 }
 
-const userSelect = `
+const userSelectProfile = `
   id,
   username,
   auth_login_email,
@@ -226,9 +221,18 @@ const userSelect = `
   artist_verification_note,
   email_verified_at,
   last_login_at,
-  profiles (*),
+  profiles (*)
+`;
+
+const userSelect = `
+  ${userSelectProfile.trim()},
   artist_portfolios (*)
 `;
+
+export type FetchUserAccountOptions = {
+  /** Default false — portfolio pages load rows via `fetchArtistPortfolioItemsForUser`. */
+  includePortfolio?: boolean;
+};
 
 /** Marketplace directory listing — profiles only (avoids nested portfolio RLS/query failures). */
 const publicDirectoryUserSelect = `
@@ -310,13 +314,15 @@ export async function fetchAppUserPrincipalById(
 export async function fetchUserAccountById(
   supabase: SupabaseClient,
   userId: string,
+  options: FetchUserAccountOptions = {},
 ): Promise<UserAccount | null> {
+  const includePortfolio = options.includePortfolio === true;
   const principal = await fetchAppUserPrincipalById(supabase, userId);
   if (!principal) return null;
 
   const { data, error } = await supabase
     .from("users")
-    .select(userSelect)
+    .select(includePortfolio ? userSelect : userSelectProfile)
     .eq("id", userId)
     .maybeSingle();
 
@@ -325,14 +331,16 @@ export async function fetchUserAccountById(
   }
 
   const full = mapUserDbRowToAccount(data as UserDbRow);
-  const fromTable = await fetchArtistPortfolioItemsForUser(supabase, userId);
-  const portfolioItems =
-    fromTable.length > 0
-      ? fromTable
-      : full.portfolioItems?.length
-        ? full.portfolioItems
-        : undefined;
-  console.log("[PORTFOLIO DEBUG] state length", portfolioItems?.length ?? 0);
+  if (!includePortfolio) {
+    return {
+      ...full,
+      portfolioItems: undefined,
+      role: principal.role,
+      accountStatus: principal.accountStatus,
+    };
+  }
+
+  const portfolioItems = await fetchArtistPortfolioItemsForUser(supabase, userId);
   return {
     ...full,
     portfolioItems,
@@ -352,11 +360,8 @@ export async function fetchUserByUsername(
     .maybeSingle();
   if (error || !data) return null;
   const account = mapUserDbRowToAccount(data as UserDbRow);
-  const fromTable = await fetchArtistPortfolioItemsForUser(supabase, account.id);
-  if (fromTable.length > 0) {
-    return { ...account, portfolioItems: fromTable };
-  }
-  return account;
+  const portfolioItems = await fetchArtistPortfolioItemsForUser(supabase, account.id);
+  return { ...account, portfolioItems };
 }
 
 function logPublicArtistDiscovery(stage: string, payload: Record<string, unknown>) {
@@ -696,6 +701,9 @@ export async function syncArtistPortfolioTable(
   userId: string,
   items: PortfolioItem[],
 ): Promise<{ ok: boolean; messageKey: string }> {
+  const dedupedItems = dedupePortfolioItems(items);
+  console.log("[PORTFOLIO SAVE] before save count", dedupedItems.length);
+
   const { data: existing, error: fetchError } = await supabase
     .from("artist_portfolios")
     .select("id, url, kind, album, style_tag, package_name, sort_order, created_at")
@@ -711,15 +719,52 @@ export async function syncArtistPortfolioTable(
   }
 
   const existingRows = (existing ?? []) as PortfolioDbRow[];
-  const payloadUrls = new Set(items.map((it) => it.url));
-  const existingByUrl = new Map(existingRows.map((r) => [r.url, r]));
+  const payloadUrlKeys = new Set(dedupedItems.map((it) => portfolioItemDedupeKey(it)));
+  const payloadExactUrls = new Set(dedupedItems.map((it) => it.url));
 
-  const idsToRemove = existingRows.filter((r) => !payloadUrls.has(r.url)).map((r) => r.id);
-  if (idsToRemove.length > 0) {
+  const existingById = new Map(existingRows.map((r) => [r.id, r]));
+  const existingByUrlKey = new Map<string, PortfolioDbRow>();
+  for (const r of existingRows) {
+    existingByUrlKey.set(portfolioItemDedupeKey({ id: r.id, url: r.url, kind: r.kind }), r);
+    existingByUrlKey.set(r.url, r);
+  }
+
+  const findExistingRow = (it: PortfolioItem): PortfolioDbRow | undefined =>
+    existingById.get(it.id) ??
+    existingByUrlKey.get(portfolioItemDedupeKey(it)) ??
+    existingByUrlKey.get(it.url);
+
+  const duplicateRowIds: string[] = [];
+  const rowsByUrlKey = new Map<string, PortfolioDbRow[]>();
+  for (const r of existingRows) {
+    const key = portfolioItemDedupeKey({ id: r.id, url: r.url, kind: r.kind });
+    const group = rowsByUrlKey.get(key) ?? [];
+    group.push(r);
+    rowsByUrlKey.set(key, group);
+  }
+  for (const group of rowsByUrlKey.values()) {
+    if (group.length <= 1) continue;
+    group.sort((a, b) => {
+      const tb = b.created_at ? Date.parse(b.created_at) : 0;
+      const ta = a.created_at ? Date.parse(a.created_at) : 0;
+      return tb - ta;
+    });
+    duplicateRowIds.push(...group.slice(1).map((r) => r.id));
+  }
+
+  const idsToRemove = existingRows
+    .filter(
+      (r) =>
+        !payloadExactUrls.has(r.url) &&
+        !payloadUrlKeys.has(portfolioItemDedupeKey({ id: r.id, url: r.url, kind: r.kind })),
+    )
+    .map((r) => r.id);
+  const idsToDelete = [...new Set([...idsToRemove, ...duplicateRowIds])];
+  if (idsToDelete.length > 0) {
     const { error: removeError } = await supabase
       .from("artist_portfolios")
       .delete()
-      .in("id", idsToRemove);
+      .in("id", idsToDelete);
     if (removeError) {
       console.error("[PORTFOLIO UPLOAD ERROR]", {
         stage: "artist_portfolios.delete_removed",
@@ -730,7 +775,8 @@ export async function syncArtistPortfolioTable(
     }
   }
 
-  if (!items.length) {
+  if (!dedupedItems.length) {
+    console.log("[PORTFOLIO SAVE] inserted count", 0);
     console.log("[PORTFOLIO DEBUG] synced count", 0);
     return { ok: true, messageKey: "authMessages.profileUpdated" };
   }
@@ -738,9 +784,9 @@ export async function syncArtistPortfolioTable(
   const insertedIds: string[] = [];
   const updatedIds: string[] = [];
 
-  for (let index = 0; index < items.length; index++) {
-    const it = items[index]!;
-    const ex = existingByUrl.get(it.url);
+  for (let index = 0; index < dedupedItems.length; index++) {
+    const it = dedupedItems[index]!;
+    const ex = findExistingRow(it);
     const meta = {
       kind: it.kind,
       album: it.album ?? null,
@@ -787,13 +833,14 @@ export async function syncArtistPortfolioTable(
     }
   }
 
+  console.log("[PORTFOLIO SAVE] inserted count", insertedIds.length);
   console.log(
     "[PORTFOLIO DEBUG] synced insert ids",
     insertedIds,
     "updated",
     updatedIds,
     "payload",
-    items.length,
+    dedupedItems.length,
   );
 
   return { ok: true, messageKey: "authMessages.profileUpdated" };
@@ -855,7 +902,7 @@ export async function updateAuthenticatedProfile(
     profilePatch.portfolio_video_urls = partial.portfolioVideoUrls ?? [];
   }
   if (partial.portfolioItems !== undefined) {
-    profilePatch.portfolio_items = partial.portfolioItems ?? [];
+    profilePatch.portfolio_items = dedupePortfolioItems(partial.portfolioItems ?? []);
   }
   if (partial.castingRequests !== undefined) {
     profilePatch.casting_requests = partial.castingRequests ?? [];
@@ -879,7 +926,11 @@ export async function updateAuthenticatedProfile(
   if (partial.portfolioItems !== undefined) {
     const { data: urow } = await supabase.from("users").select("role").eq("id", userId).single();
     if (urow?.role === "makeup_artist") {
-      const sync = await syncArtistPortfolioTable(supabase, userId, partial.portfolioItems ?? []);
+      const sync = await syncArtistPortfolioTable(
+        supabase,
+        userId,
+        dedupePortfolioItems(partial.portfolioItems ?? []),
+      );
       if (!sync.ok) return sync;
     }
   }

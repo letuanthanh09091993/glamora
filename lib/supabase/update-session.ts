@@ -31,7 +31,6 @@ export async function updateSession(request: NextRequest) {
   });
 
   await supabase.auth.getUser();
-  console.log("[MIDDLEWARE SESSION REFRESH]", { pathname: request.nextUrl.pathname });
 
   return supabaseResponse;
 }

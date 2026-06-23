@@ -22,6 +22,7 @@ import {
 import { updateCurrentUser } from "@/lib/profile-storage";
 import { fetchUserAccountById } from "@/lib/supabase/users-repository";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { isFetchFailure } from "@/lib/supabase/safe-fetch";
 
 type AuthContextValue = {
   session: Session | null;
@@ -43,55 +44,71 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserAccount | null>(null);
   const [loading, setLoading] = useState(true);
   const signOutInFlightRef = useRef(false);
+  const profileFetchGenRef = useRef(0);
+  const sessionBootRef = useRef(false);
 
   const applySession = useCallback(async (next: Session | null) => {
     setSession(next);
     setAuthUser(next?.user ?? null);
 
-    if (next?.user) {
-      const sb = getSupabaseBrowserClient();
-      const acc = await fetchUserAccountById(sb, next.user.id);
-      setProfile(acc);
-    } else {
+    if (!next?.user) {
+      profileFetchGenRef.current += 1;
       setProfile(null);
+      return;
+    }
+
+    const gen = ++profileFetchGenRef.current;
+    try {
+      const sb = getSupabaseBrowserClient();
+      const acc = await fetchUserAccountById(sb, next.user.id, { includePortfolio: false });
+      if (gen !== profileFetchGenRef.current) return;
+      setProfile(acc);
+    } catch (err) {
+      if (isFetchFailure(err)) {
+        console.warn("[auth] profile fetch failed — Supabase unreachable", err);
+      } else {
+        console.error("[auth] profile fetch failed", err);
+      }
     }
   }, []);
 
   useEffect(() => {
-    const sb = getSupabaseBrowserClient();
+    let subscription: { unsubscribe: () => void } | undefined;
 
-    const {
-      data: { subscription },
-    } = sb.auth.onAuthStateChange((event, nextSession) => {
-      console.log("[AUTH PROVIDER SESSION]", {
-        event,
-        sessionExists: Boolean(nextSession),
-        userId: nextSession?.user?.id ?? null,
-        email: nextSession?.user?.email ?? null,
-      });
-      void applySession(nextSession);
-      setLoading(false);
-    });
+    try {
+      const sb = getSupabaseBrowserClient();
 
-    void sb.auth.getSession().then(({ data: { session: initial } }) => {
-      if (initial) {
-        console.log("[SESSION RESTORED]", {
-          userId: initial.user.id,
-          email: initial.user.email ?? null,
-          expires_at: initial.expires_at ?? null,
+      void sb.auth
+        .getSession()
+        .then(({ data: { session: initial } }) => {
+          sessionBootRef.current = true;
+          void applySession(initial);
+        })
+        .catch((err) => {
+          if (isFetchFailure(err)) {
+            console.warn("[auth] Supabase unreachable — continuing without session", err);
+          } else {
+            console.error("[auth] getSession failed", err);
+          }
+        })
+        .finally(() => setLoading(false));
+
+      const {
+        data: { subscription: sub },
+      } = sb.auth.onAuthStateChange((event, nextSession) => {
+        if (event === "INITIAL_SESSION" && sessionBootRef.current) return;
+        setLoading(false);
+        void applySession(nextSession).catch((err) => {
+          if (!isFetchFailure(err)) console.error("[auth] applySession failed", err);
         });
-      }
-      console.log("[AUTH PROVIDER SESSION]", {
-        event: "INITIAL",
-        sessionExists: Boolean(initial),
-        userId: initial?.user?.id ?? null,
-        email: initial?.user?.email ?? null,
       });
-      void applySession(initial);
+      subscription = sub;
+    } catch (err) {
+      console.error("[auth] client init failed", err);
       setLoading(false);
-    });
+    }
 
-    return () => subscription.unsubscribe();
+    return () => subscription?.unsubscribe();
   }, [applySession]);
 
   const value = useMemo<AuthContextValue>(

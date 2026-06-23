@@ -50,6 +50,41 @@ export function getStablePortfolioItems(user: UserAccount): PortfolioItem[] {
   return mergePortfolioItemsUnique(fromItems, fromUrls);
 }
 
+/** Canonical key for matching the same media across id/url variants. */
+export function portfolioItemDedupeKey(item: PortfolioItem): string {
+  const url = item.url?.trim();
+  if (url) {
+    try {
+      const u = new URL(url);
+      return `${u.origin}${u.pathname}`.toLowerCase();
+    } catch {
+      return url.toLowerCase();
+    }
+  }
+  return item.id;
+}
+
+/** One row per URL (prefers real DB uuid over synthetic `pi-` ids). */
+export function dedupePortfolioItems(items: PortfolioItem[]): PortfolioItem[] {
+  const map = new Map<string, PortfolioItem>();
+
+  for (const item of items) {
+    const key = portfolioItemDedupeKey(item);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, item);
+      continue;
+    }
+    const prevSynthetic = prev.id.startsWith("pi-");
+    const nextSynthetic = item.id.startsWith("pi-");
+    if (prevSynthetic && !nextSynthetic) {
+      map.set(key, item);
+    }
+  }
+
+  return Array.from(map.values());
+}
+
 /** Merge lists; first list wins order; dedupe by id and url. */
 export function mergePortfolioItemsUnique(
   primary: PortfolioItem[],
@@ -60,9 +95,10 @@ export function mergePortfolioItemsUnique(
   const out: PortfolioItem[] = [];
 
   const tryAdd = (it: PortfolioItem) => {
-    if (seenId.has(it.id) || seenUrl.has(it.url)) return;
+    const urlKey = portfolioItemDedupeKey(it);
+    if (seenId.has(it.id) || seenUrl.has(urlKey)) return;
     seenId.add(it.id);
-    seenUrl.add(it.url);
+    seenUrl.add(urlKey);
     out.push(it);
   };
 

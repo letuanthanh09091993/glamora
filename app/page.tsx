@@ -26,13 +26,36 @@ export default function HomePage() {
   const [models, setModels] = useState<UserAccount[]>([]);
 
   useEffect(() => {
-    void (async () => {
-      const [a, m] = await Promise.all([listPublicMakeupArtists(), listPublicModels()]);
-      console.log("[MARKETPLACE DEBUG] / homepage fetched artists count:", a.length);
-      console.log("[MARKETPLACE DEBUG] / homepage fetched artist ids:", a.map((x) => x.id));
-      setArtists(a);
-      setModels(m);
-    })();
+    let cancelled = false;
+
+    const loadDiscovery = async () => {
+      try {
+        const [a, m] = await Promise.all([listPublicMakeupArtists(), listPublicModels()]);
+        if (cancelled) return;
+        setArtists(a);
+        setModels(m);
+      } catch (err) {
+        console.warn("[home] marketplace fetch failed — using demo content", err);
+        if (!cancelled) {
+          setArtists([]);
+          setModels([]);
+        }
+      }
+    };
+
+    if (typeof requestIdleCallback !== "undefined") {
+      const id = requestIdleCallback(() => void loadDiscovery(), { timeout: 2000 });
+      return () => {
+        cancelled = true;
+        cancelIdleCallback(id);
+      };
+    }
+
+    const timer = window.setTimeout(() => void loadDiscovery(), 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   const rest = artists.slice(3);

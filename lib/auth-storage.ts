@@ -12,6 +12,7 @@ import type {
 } from "@/lib/auth-types";
 import { USER_ROLES } from "@/lib/auth-types";
 import { getBrowserSupabase } from "@/lib/supabase/browser-client";
+import { isFetchFailure } from "@/lib/supabase/safe-fetch";
 import {
   checkPhoneAvailable,
   fetchUserAccountById,
@@ -30,11 +31,21 @@ export async function getUserByUsername(username: string): Promise<UserAccount |
 }
 
 export async function listPublicMakeupArtists(): Promise<UserAccount[]> {
-  return queryPublicMakeupArtists(getBrowserSupabase());
+  try {
+    return await queryPublicMakeupArtists(getBrowserSupabase());
+  } catch (err) {
+    if (isFetchFailure(err)) return [];
+    throw err;
+  }
 }
 
 export async function listPublicModels(): Promise<UserAccount[]> {
-  return queryPublicModels(getBrowserSupabase());
+  try {
+    return await queryPublicModels(getBrowserSupabase());
+  } catch (err) {
+    if (isFetchFailure(err)) return [];
+    throw err;
+  }
 }
 
 export type AdminUserPatch = Partial<

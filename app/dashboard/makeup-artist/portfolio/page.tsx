@@ -11,6 +11,7 @@ import { Notice } from "@/components/ui/notice";
 import { UploadFeedbackToast } from "@/components/upload/upload-feedback-toast";
 import { AppRoutes } from "@/lib/app-routes";
 import {
+  dedupePortfolioItems,
   FILTER_ALL,
   FILTER_UNCAT,
   itemMatchesFilter,
@@ -91,7 +92,7 @@ export default function ArtistPortfolioPreviewPage() {
   async function handleDeleteSelected() {
     if (!user || selectedIds.length === 0) return;
     const remove = new Set(selectedIds);
-    const nextItems = items.filter((i) => !remove.has(i.id));
+    const nextItems = dedupePortfolioItems(items.filter((i) => !remove.has(i.id)));
     const msg = t("dashboard.portfolioPreviewPage.deleteSelectedConfirm").replace(
       "{count}",
       String(selectedIds.length),
