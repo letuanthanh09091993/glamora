@@ -50,7 +50,7 @@ type TileSelectProps = {
   onToggleSelect?: (id: string) => void;
 };
 
-function AlbumMediaTile({ item, selectMode, selected, onToggleSelect }: { item: PortfolioItem } & TileSelectProps) {
+export function AlbumMediaTile({ item, selectMode, selected, onToggleSelect }: { item: PortfolioItem } & TileSelectProps) {
   const common =
     "relative aspect-[4/5] min-h-0 overflow-hidden rounded-sm bg-[#e4e6eb] ring-1 ring-black/[0.06]";
 

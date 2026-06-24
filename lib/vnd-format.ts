@@ -17,3 +17,22 @@ export function formatPriceCell(raw: string): string {
   if (/^\d+$/.test(t)) return `${formatVndDots(t)} ₫`;
   return t;
 }
+
+/** Format a numeric VND amount (e.g. from `artist_services.price_min`). */
+export function formatVndAmount(amount: number | null | undefined): string {
+  if (amount == null || !Number.isFinite(amount) || amount <= 0) return "";
+  return formatPriceCell(String(Math.round(amount)));
+}
+
+/** Single price or min–max range for catalog display. */
+export function formatServicePriceRange(
+  priceMin: number | null | undefined,
+  priceMax: number | null | undefined,
+): string {
+  const min = formatVndAmount(priceMin);
+  const max = formatVndAmount(priceMax);
+  if (min && max && priceMin != null && priceMax != null && priceMin !== priceMax) {
+    return `${min} – ${max}`;
+  }
+  return min || max || "";
+}
